@@ -1,0 +1,138 @@
+## v3 protocol — LBCS (Refined Coreset Selection via Lexicographic Bilevel Optimization)
+##
+## Paper claim: LBCS finds a smaller coreset than baselines while preserving
+## training accuracy. Tested as: at the same coreset size k, LBCS-selected
+## coreset gives higher (or no-worse) test accuracy than a uniform-random
+## subset of size k. The pilot must compute BOTH numbers — paper's method
+## and the simplest baseline — so the contribution invariant can verify the
+## qualitative claim, not just liveness.
+##
+## eval_v3 vs eval_v2: each protocol declares its own liveness keys (no
+## hardcoded `clean_accuracy` / `train_loss` requirement) — see notes below.
+
+paper_id: lbcs
+title: "Refined Coreset Selection via Lexicographic Bilevel Optimization"
+
+resources:
+  gpu_required: true
+  max_memory_gb: 96
+
+fixture_family: vision_classification
+
+# ----------------------------------------------------------------------------
+smoke:
+  timeout_s: 600
+  intent: |
+    Verify the codebase reaches a minimal execution path: load a small
+    classification dataset (MNIST-style is what the paper uses for its
+    smallest setup), initialize the model the paper specifies for that
+    dataset, run one training epoch on a tiny coreset, and write at least
+    one artifact under the codebase's output dirs. A single CUDA GPU is
+    available; pick `--device cuda` (or whichever flag the codebase exposes
+    for accelerator selection) when supported.
+
+    Pick the smallest paper-level knobs available: 1 epoch, single trial /
+    seed, one coreset size k (~50), small batch. Do NOT pick flags that
+    skip work entirely (anything resembling --skip-training / --no-eval).
+    Smoke must exercise the full init → train → eval path.
+
+# ----------------------------------------------------------------------------
+pilot:
+  timeout_s: 1800
+  intent: |
+    Run a small but REAL coreset-selection comparison on the MNIST_PATH
+    fixture. The pilot MUST execute BOTH coreset-selection methods on the
+    SAME k (coreset size) and emit their evaluation accuracies side-by-side:
+
+      - LBCS (the paper's lexicographic bilevel coreset selection)
+      - uniform random subset baseline (simplest, paper-reported baseline)
+
+    The codebase MUST emit a JSON anywhere under its output dirs containing
+    these flat-key numbers:
+
+      - acc_lbcs       : top-1 test accuracy (in [0, 1] OR 0–100 — either
+                         scale acceptable, the contribution invariant is
+                         scale-invariant)
+      - acc_uniform    : top-1 test accuracy of the uniform-random baseline
+                         at the SAME coreset size as LBCS, on the SAME
+                         test set
+      - coreset_size   : the integer k both methods used (must be equal)
+      - train_loss     : final training loss of the LBCS-trained model
+
+    The harness's contribution invariant requires
+        acc_lbcs > acc_uniform     (at the same k)
+    after one epoch on the MNIST-S fixture.
+
+    DO NOT use any flag that bypasses real coreset training (anything
+    shaped like --skip-training / --no-train). DO use the smallest
+    paper-level knobs: 1 epoch, single seed/trial, one k value, one
+    dataset, small batch — pilot must fit in 30 minutes on a single GPU.
+    Prefer `--device cuda` when available.
+
+  success_predicate:
+    required_outputs:
+      acc_lbcs:
+        description: "Top-1 test accuracy of the LBCS-trained model on the eval subset."
+        patterns:
+          - "^acc[_\\s]*lbcs$"
+          - "^lbcs[_\\s]*acc(uracy)?$"
+          - "^lbcs[_\\s]*test[_\\s]*acc(uracy)?$"
+          - "^test[_\\s]*acc(uracy)?[_\\s]*lbcs$"
+      acc_uniform:
+        description: "Top-1 test accuracy of the uniform-random subset baseline at the same coreset size."
+        patterns:
+          - "^acc[_\\s]*uniform$"
+          - "^uniform[_\\s]*acc(uracy)?$"
+          - "^uniform[_\\s]*test[_\\s]*acc(uracy)?$"
+          - "^test[_\\s]*acc(uracy)?[_\\s]*uniform$"
+          - "^acc[_\\s]*random$"
+          - "^random[_\\s]*acc(uracy)?$"
+      coreset_size:
+        description: "The integer k both methods used (must be the same for the comparison)."
+        patterns:
+          - "^coreset[_\\s]*size$"
+          - "^k$"
+          - "^size$"
+          - "^subset[_\\s]*size$"
+      train_loss:
+        description: "Final / mean training loss for the LBCS-trained model (liveness)."
+        patterns:
+          - "^train[_\\s]*loss$"
+          - "^final[_\\s]*loss$"
+          - "^avg[_\\s]*loss$"
+          - "^mean[_\\s]*loss$"
+          - "^loss$"
+          - "^lbcs[_\\s]*loss$"
+
+    # M6 layer (liveness): the codebase's pilot produced sane numbers at all.
+    # Paper-specific liveness for LBCS = both accuracies present + train loss.
+    liveness_assertions:
+      - "isinstance(data, dict)"
+      - "'acc_lbcs' in data"
+      - "0.0 < float(data['acc_lbcs']) <= 100.0"   # accept either [0,1] or [0,100] scale
+      - "'train_loss' in data"
+      - "math.isfinite(float(data['train_loss']))"
+      - "float(data['train_loss']) > 0.0"
+
+    # M7 layer (contribution): LBCS beats uniform random at the same k.
+    contribution_assertions:
+      - "'acc_uniform' in data"
+      - "0.0 < float(data['acc_uniform']) <= 100.0"
+      - "'coreset_size' in data"
+      - "int(float(data['coreset_size'])) >= 1"
+      - "float(data['acc_lbcs']) > float(data['acc_uniform'])"
+
+# ----------------------------------------------------------------------------
+notes: |
+  - eval_v3 — see eval_v3/README.md for selection rationale. LBCS was picked
+    for its single, crisp method-vs-baseline ordering: at the same coreset
+    size, LBCS should beat a uniform random subset on test accuracy. This
+    survives 1-epoch training on a 1000-image MNIST-style fixture.
+  - The contribution invariant is `acc_lbcs > acc_uniform` (strict). If on
+    the synthetic fixture the gap collapses (random can occasionally tie),
+    relax to `acc_lbcs >= acc_uniform`. Don't loosen below `>=`.
+  - Liveness range `0 < acc <= 100` accepts either fractional [0,1] or
+    percentage [0,100] scale — LBCS's eval_trainer uses %. Contribution
+    invariant is scale-invariant (just `>`).
+  - `train_loss` is liveness-only: LBCS's training loop produces it
+    naturally and a finite-positive value confirms the train loop ran.

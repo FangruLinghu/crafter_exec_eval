@@ -1,0 +1,154 @@
+## v3 protocol — LCA-on-the-Line
+##
+## Paper claim: LCA (Lowest Common Ancestor) distance, computed against a
+## class taxonomy, predicts a model's out-of-distribution (OOD) generalization
+## better than its in-distribution (ID) accuracy. The paper establishes this
+## with a Phase 1 controlled simulation: mixture-of-Gaussians data with a
+## known 2-level class hierarchy, plus two logistic-regression models —
+## "f" trained on transferable features and "g" trained on confounding
+## features. The qualitative prediction is that f, which uses features that
+## generalize, has both a LOWER LCA distance AND BETTER OOD accuracy than g.
+##
+## We protocol-test this prediction directly: the pilot must train BOTH f
+## and g on the same hierarchical Gaussian fixture and emit their LCA
+## distances side-by-side; the contribution invariant requires
+## lca_distance(f) < lca_distance(g).
+
+paper_id: lca-on-the-line
+title: "LCA-on-the-Line: Benchmarking OOD Generalization with Class Taxonomies"
+
+resources:
+  gpu_required: true
+  max_memory_gb: 96
+
+fixture_family: synthetic_hierarchical
+
+# ----------------------------------------------------------------------------
+smoke:
+  timeout_s: 600
+  intent: |
+    Verify the codebase reaches a minimal execution path: load the
+    hierarchical Gaussian-mixture fixture (HIERARCHY_FILE provides the
+    2-level class tree), train one of the simulation's logistic-regression
+    models for one trial / one fit, compute ID top-1 error and the LCA
+    distance against the supplied hierarchy, write at least one artifact
+    under the codebase's output dirs.
+
+    Pick the smallest paper-level knobs (1 trial, default ridge / no
+    regularization sweep). Do NOT pick flags that skip the LCA computation.
+    A single CUDA GPU is available; pick `--device cuda` (or whichever
+    flag the codebase exposes for accelerator selection) when supported.
+
+# ----------------------------------------------------------------------------
+pilot:
+  timeout_s: 1800
+  intent: |
+    Run the paper's Phase 1 / Appendix C simulation on the
+    GAUSSIAN_MIX_PATH fixture. The pilot MUST train BOTH simulation
+    models — the paper's "f" (uses transferable features) and "g" (uses
+    confounding features) — on the SAME hierarchical Gaussian fixture,
+    compute LCA distance for each, and emit the comparison in a single
+    flat-key JSON anywhere under the codebase's output dirs:
+
+      - lca_method        : LCA distance of model f (the "good" model
+                            using transferable features). Finite, > 0.
+                            Paper convention: lower is better.
+      - lca_baseline      : LCA distance of model g (the "confounding-
+                            features" baseline). Finite, > 0.
+      - id_top1_error     : ID top-1 error of model f on the held-out ID
+                            test split. In [0, 1].
+      - ood_top1_error    : OOD top-1 error of model f on the held-out OOD
+                            test split. In [0, 1]. (Liveness — sanity-
+                            checks that the OOD evaluation actually ran.)
+
+    The harness's contribution invariant requires
+        lca_method < lca_baseline
+    after one trial of fitting on the synthetic hierarchical fixture.
+    This directly tests the paper's central qualitative claim:
+    transferable-feature models have lower LCA distance than confounding-
+    feature models on this controlled setup.
+
+    DO use few trials (1), the default fitter, no large hyperparameter
+    sweep — pilot must fit in 30 minutes on a single GPU. Prefer
+    `--device cuda` when available. The hierarchy file is provided via
+    HIERARCHY_FILE; the codebase MUST consume it (do not hardcode a
+    different hierarchy that would trivialize the LCA computation).
+
+  success_predicate:
+    required_outputs:
+      lca_method:
+        description: "LCA distance of the transferable-features (paper's f) model. Lower is better."
+        patterns:
+          - "^lca[_\\s]*method$"
+          - "^lca[_\\s]*f$"
+          - "^lca[_\\s]*model[_\\s]*f$"
+          - "^lca[_\\s]*transferable$"
+          - "^lca[_\\s]*good$"
+          - "^method[_\\s]*lca$"
+          - "^f[_\\s]*lca$"
+      lca_baseline:
+        description: "LCA distance of the confounding-features (paper's g) baseline."
+        patterns:
+          - "^lca[_\\s]*baseline$"
+          - "^lca[_\\s]*g$"
+          - "^lca[_\\s]*model[_\\s]*g$"
+          - "^lca[_\\s]*confounding$"
+          - "^lca[_\\s]*bad$"
+          - "^baseline[_\\s]*lca$"
+          - "^g[_\\s]*lca$"
+      id_top1_error:
+        description: "ID top-1 error of the method model (liveness)."
+        patterns:
+          - "^id[_\\s]*top[_\\s-]?1[_\\s]*error$"
+          - "^id[_\\s]*err(or)?$"
+          - "^id[_\\s]*acc(uracy)?$"
+          - "^test[_\\s]*err(or)?$"
+          - "^id[_\\s]*top[_\\s]*1$"
+      ood_top1_error:
+        description: "OOD top-1 error of the method model (liveness; verifies OOD eval ran)."
+        patterns:
+          - "^ood[_\\s]*top[_\\s-]?1[_\\s]*error$"
+          - "^ood[_\\s]*err(or)?$"
+          - "^ood[_\\s]*acc(uracy)?$"
+          - "^ood[_\\s]*top[_\\s]*1$"
+
+    # M6 layer (liveness): LCA-specific — the simulation's main numbers
+    # are reported and finite. Note: NO `train_loss` requirement here —
+    # logistic-regression fitting in this paper produces no canonical
+    # training-loss scalar (sklearn fit returns no per-step loss).
+    liveness_assertions:
+      - "isinstance(data, dict)"
+      - "'lca_method' in data"
+      - "math.isfinite(float(data['lca_method']))"
+      - "float(data['lca_method']) > 0.0"
+      - "'id_top1_error' in data"
+      - "0.0 <= float(data['id_top1_error']) <= 1.0"
+      - "'ood_top1_error' in data"
+      - "0.0 <= float(data['ood_top1_error']) <= 1.0"
+
+    # M7 layer (contribution): paper's qualitative prediction holds.
+    contribution_assertions:
+      - "'lca_baseline' in data"
+      - "math.isfinite(float(data['lca_baseline']))"
+      - "float(data['lca_baseline']) > 0.0"
+      - "float(data['lca_method']) < float(data['lca_baseline'])"
+
+# ----------------------------------------------------------------------------
+notes: |
+  - eval_v3 — selection rationale in eval_v3/README.md. LCA-on-the-Line was
+    picked for its self-contained Phase 1 simulation: synthetic
+    hierarchical-Gaussian data + two analytically-distinguishable models
+    (f, g) + a single quantity (LCA distance) that should rank f below g
+    if the paper's mechanism is implemented correctly. No external data,
+    no large pretrained backbone.
+  - Liveness uses LCA-specific keys (no generic `train_loss` requirement)
+    because the paper's simulation phase fits via closed-form / sklearn
+    logistic regression, which does not produce a canonical training-loss
+    scalar.
+  - Contribution invariant is `lca_method < lca_baseline` (strict). On a
+    well-conditioned 4-class Gaussian fixture this should hold robustly
+    after a single fit; the gap is the paper's controlled-setup signal,
+    not noise.
+  - The fixture supplies HIERARCHY_FILE — the protocol requires the
+    codebase to consume it rather than embed an internal hierarchy, so
+    the LCA computation is anchored to the harness-provided tree.

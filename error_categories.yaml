@@ -1,0 +1,115 @@
+# Shared regex rules mapping subprocess output -> §9 root-cause categories.
+# First match wins; ordering matters. Patterns are case-insensitive.
+#
+# Each category has a `severity_tier` indicating how much repair effort it
+# typically requires (used for §11 cross-pipeline comparison labelling):
+#
+#   S1 surface     — 1-3 line mechanical edit; no need to understand the algorithm
+#   S2 logic       — 5-30 LOC edit; need to read code to locate the bug
+#   S3 architectural — 30-100+ LOC; codebase didn't faithfully implement the paper.
+#                      Operator-assigned only (auto-regex can't detect these);
+#                      see HUMAN_REPAIR_INSTRUCTIONS.md for the three sub-types.
+
+categories:
+  # ============================================================
+  # S1 surface — mechanical 1-3 line edits
+  # ============================================================
+  - name: syntax_error
+    severity_tier: S1
+    patterns:
+      - "SyntaxError"
+      - "IndentationError"
+      - "TabError"
+
+  - name: missing_import
+    severity_tier: S1
+    patterns:
+      - "ModuleNotFoundError"
+      - "ImportError"
+      - "No module named"
+
+  - name: function_signature_mismatch
+    severity_tier: S1
+    patterns:
+      - "TypeError:.*got an unexpected keyword argument"
+      - "TypeError:.*missing \\d+ required positional argument"
+      - "TypeError:.*takes \\d+ positional arguments but \\d+ were given"
+
+  - name: missing_file_or_config
+    severity_tier: S1
+    patterns:
+      - "FileNotFoundError"
+      - "No such file or directory"
+      - "could not find .* in .*"
+
+  - name: dependency_setup_error
+    severity_tier: S1
+    patterns:
+      - "pip .* (failed|error)"
+      - "ERROR: Could not install"
+      - "version conflict"
+      - "DistributionNotFound"
+
+  - name: cli_argument_mismatch
+    severity_tier: S1
+    patterns:
+      - "unrecognized arguments"
+      - "argument .*: invalid"
+      - "the following arguments are required"
+
+  # ============================================================
+  # S2 logic — small targeted edit; need to read code
+  # ============================================================
+  - name: undefined_symbol
+    severity_tier: S2
+    patterns:
+      - "NameError"
+      - "AttributeError"
+
+  - name: tensor_device_dtype_error
+    severity_tier: S2
+    patterns:
+      - "RuntimeError:.*size of tensor"
+      - "RuntimeError:.*device"
+      - "RuntimeError:.*dtype"
+      - "shape '.*' is invalid"
+      - "expected scalar type"
+      - "Expected all tensors to be on the same device"
+
+  - name: timeout_or_oom
+    severity_tier: S2
+    patterns:
+      - "CUDA out of memory"
+      - "OutOfMemoryError"
+      - "Killed"
+
+  - name: empty_or_invalid_output
+    severity_tier: S2
+    patterns:
+      - "ValueError: cannot reshape"
+      - "nan|NaN"
+
+  # ============================================================
+  # S3 architectural — operator-assigned only (no auto-regex).
+  # See HUMAN_REPAIR_INSTRUCTIONS.md "missing_feature sub-types".
+  # ============================================================
+  # missing_feature_pipeline_tail
+  #   Codebase implements the paper's algorithm (e.g. an optimization step,
+  #   a training loop) but stops short of the EVAL/OUTPUT stage that the
+  #   protocol's metrics require. Symptom: codebase emits intermediate
+  #   values (objective scalars, masks, weights) but not the protocol's
+  #   final task-level metric (test_accuracy, F1, A_N, lca_distance, ...).
+  #
+  # missing_feature_paper_phase
+  #   Paper has multiple distinct experimental phases (e.g. synthetic
+  #   simulation + real-data benchmark, pretraining + finetuning); the
+  #   codebase implements only a subset, and the protocol requires a phase
+  #   that wasn't implemented. Symptom: errors about missing modules /
+  #   datasets / functions that are specific to the unimplemented phase.
+  #
+  # missing_feature_metric_correctness
+  #   Codebase has a function with the paper-cited name (e.g.
+  #   compute_lca_distance, compute_fid) but the function body computes the
+  #   wrong quantity. Output is a number but doesn't represent what the
+  #   paper claims. Symptom: contribution invariant fails because
+  #   comparison direction reverses, or magnitudes are off by orders.

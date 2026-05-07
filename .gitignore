@@ -1,0 +1,20 @@
+#data and models
+data/
+datasets/
+models/
+checkpoints/
+outputs/
+results/
+
+# Python
+__pycache__/
+*.pycfdfq
+*.pyo
+*.pyd
+.Python
+.venv/
+
+sanity/
+repair_logs.cpu_run_archive/
+repair_logs/
+results.cpu_run_archive/

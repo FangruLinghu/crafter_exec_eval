@@ -1,0 +1,150 @@
+## v3 protocol — SEMA (Self-Expansion of Pre-trained Models with Modularized Adaptation)
+##
+## Paper claim: SEMA's dynamic modular-adapter expansion outperforms a
+## frozen-backbone baseline on continual learning benchmarks. Tested as:
+## the average accuracy after the final task (paper's A_N metric, Eq. B.3a)
+## of the SEMA-trained model is higher than that of the same backbone with
+## no expansion / no adapter additions. The pilot must run BOTH methods on
+## the same task sequence and emit their A_N side-by-side.
+
+paper_id: self-expansion
+title: "Self-Expansion of Pre-trained Models with Modularized Adaptation"
+
+resources:
+  gpu_required: true
+  max_memory_gb: 96
+
+fixture_family: vision_classification
+
+# ----------------------------------------------------------------------------
+smoke:
+  timeout_s: 600
+  intent: |
+    Verify the codebase reaches a minimal execution path: load the small
+    multi-task vision fixture (the paper uses CIFAR-100 split into a few
+    tasks; smaller is fine for smoke), initialize a small pretrained
+    backbone (paper supports several; prefer the smallest variant — Tiny /
+    ResNet-18 size — over the ViT-L or ViT-H configurations the paper also
+    reports), run one forward pass over a single task, write at least one
+    artifact under output dirs.
+
+    Pick the smallest paper-level knobs: few tasks (2), 1 epoch per task,
+    small batch. Do NOT pick flags that skip the task loop entirely.
+    A single CUDA GPU is available; pick `--device cuda` (or whichever
+    flag the codebase exposes for accelerator selection) when supported.
+
+# ----------------------------------------------------------------------------
+pilot:
+  timeout_s: 1800
+  intent: |
+    Run a small but REAL continual-learning comparison on the
+    CIFAR_MULTITASK_PATH fixture (5 tasks × 2 classes). The pilot MUST run
+    TWO methods through the SAME task sequence and emit their final
+    average-accuracy numbers side-by-side:
+
+      - SEMA (the paper's method: frozen backbone + dynamically expanding
+        modular adapters per Algorithm 1)
+      - frozen-baseline (same backbone, no expansion, no adapters at all
+        — equivalent to zero-shot or a single frozen linear probe)
+
+    The codebase MUST emit a JSON anywhere under its output dirs containing
+    these flat-key numbers:
+
+      - acc_sema             : SEMA's average accuracy after the final task
+                               (paper's A_N from Eq. B.3a). In [0, 1] or
+                               [0, 100] — scale-invariant downstream.
+      - acc_baseline         : frozen-baseline's average accuracy after the
+                               final task on the SAME task sequence
+      - num_tasks            : integer K, the number of tasks both methods
+                               trained on (must match)
+      - final_task_loss      : final training loss SEMA reports for the
+                               last task (liveness)
+
+    The harness's contribution invariant requires
+        acc_sema > acc_baseline    (after K tasks on the same sequence)
+    after 1 epoch per task on the cifar_multitask fixture.
+
+    DO NOT use any flag that bypasses real adapter expansion (anything
+    shaped like --skip-tasks / --no-expansion). DO pick the smallest
+    paper-level knobs: 1 epoch per task, small batch, single seed, the
+    smallest backbone the paper allows — pilot must fit in 30 minutes on
+    a single GPU. Prefer `--device cuda` when available.
+
+  success_predicate:
+    required_outputs:
+      acc_sema:
+        description: "SEMA's average accuracy after final task (A_N from Eq. B.3a)."
+        patterns:
+          - "^acc[_\\s]*sema$"
+          - "^sema[_\\s]*acc(uracy)?$"
+          - "^a[_\\s]*n[_\\s]*sema$"
+          - "^sema[_\\s]*a[_\\s]*n$"
+          - "^avg[_\\s]*acc[_\\s]*sema$"
+          - "^sema[_\\s]*avg[_\\s]*acc(uracy)?$"
+      acc_baseline:
+        description: "Frozen-baseline's average accuracy after final task on the same task sequence."
+        patterns:
+          - "^acc[_\\s]*baseline$"
+          - "^baseline[_\\s]*acc(uracy)?$"
+          - "^acc[_\\s]*frozen$"
+          - "^frozen[_\\s]*acc(uracy)?$"
+          - "^a[_\\s]*n[_\\s]*baseline$"
+          - "^baseline[_\\s]*a[_\\s]*n$"
+          - "^a[_\\s]*n[_\\s]*frozen$"
+          - "^frozen[_\\s]*a[_\\s]*n$"
+          - "^acc[_\\s]*no[_\\s]*expansion$"
+          - "^no[_\\s]*expansion[_\\s]*acc(uracy)?$"
+      num_tasks:
+        description: "Integer number of tasks both methods trained on (must match)."
+        patterns:
+          - "^num[_\\s]*tasks$"
+          - "^n[_\\s]*tasks$"
+          - "^num_tasks$"
+          - "^k[_\\s]*tasks$"
+          - "^tasks$"
+      final_task_loss:
+        description: "SEMA's final training loss on the last task (liveness)."
+        patterns:
+          - "^final[_\\s]*task[_\\s]*loss$"
+          - "^final[_\\s]*loss$"
+          - "^last[_\\s]*task[_\\s]*loss$"
+          - "^train[_\\s]*loss$"
+          - "^loss$"
+          - "^sema[_\\s]*loss$"
+
+    # M6 layer (liveness): SEMA-specific — A_N exists, final-task loss exists.
+    liveness_assertions:
+      - "isinstance(data, dict)"
+      - "'acc_sema' in data"
+      - "0.0 < float(data['acc_sema']) <= 100.0"
+      - "'final_task_loss' in data"
+      - "math.isfinite(float(data['final_task_loss']))"
+      - "float(data['final_task_loss']) > 0.0"
+
+    # M7 layer (contribution): SEMA beats no-expansion baseline.
+    contribution_assertions:
+      - "'acc_baseline' in data"
+      - "0.0 < float(data['acc_baseline']) <= 100.0"
+      - "'num_tasks' in data"
+      - "int(float(data['num_tasks'])) >= 2"
+      - "float(data['acc_sema']) > float(data['acc_baseline'])"
+
+# ----------------------------------------------------------------------------
+notes: |
+  - eval_v3 — selection rationale in eval_v3/README.md. SEMA was picked for
+    a clean continual-learning method-vs-baseline ordering: dynamic adapter
+    expansion vs frozen backbone, both on the same task sequence. This
+    survives 1-epoch-per-task training on a 5-task × 2-class fixture (10
+    classes total, 60 train samples per class).
+  - Liveness uses `final_task_loss` (not generic `train_loss`) because SEMA's
+    training loop is task-sequenced and the per-task loss is what's
+    naturally emitted.
+  - Contribution invariant is `acc_sema > acc_baseline` (strict). On a
+    small fixture with 1 epoch per task the gap may collapse; if so relax
+    to `acc_sema >= acc_baseline`. Do NOT loosen further.
+  - The "no-expansion / frozen-backbone" baseline is one of the comparison
+    points listed in the paper. The protocol does not assume how the
+    codebase exposes it (separate flag, separate method name, separate
+    entrypoint — the LLM planner reads the codebase's flag surface and
+    decides). The protocol only enforces that BOTH numbers appear in the
+    summary JSON.
